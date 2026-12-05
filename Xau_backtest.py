@@ -79,7 +79,7 @@ def build_report_text(user_id):
         for idx, r in enumerate(records[-5:], start=max(1, total - 4)):
             badge = "✅" if r.get("outcome") == "PROFIT" else "❌"
             lines.append(
-                f"{idx}. {badge} *{r.get('outcome')}* | {r.get('route')} ({r.get('timeframe')}) "
+                f"{idx}. {badge} *{r.get('outcome')}* | `{r.get('date', '-')}` | {r.get('route')} ({r.get('timeframe')}) "
                 f"| E: `{r.get('entry')}` | SL: `{r.get('sl')}` | TP/Nota: `{r.get('tp')}`"
             )
     else:
@@ -146,7 +146,7 @@ def handle_timeframe_callback(call):
     tf = call.data.replace("tf_", "")
     session = user_sessions.get(user_id, {"step": "idle", "direction": "BUY", "route": "BUY (H1 -> M5)"})
     session["timeframe"] = tf
-    session["step"] = "awaiting_entry"
+    session["step"] = "awaiting_date"
     user_sessions[user_id] = session
 
     bot.answer_callback_query(call.id, text=f"Timeframe {tf} dipilih")
@@ -156,7 +156,7 @@ def handle_timeframe_callback(call):
         text=(
             f"📌 *Setup:* {session.get('route')}\n"
             f"🕒 *Timeframe:* {tf}\n\n"
-            "Masukkan *harga Entry* XAUUSD (contoh: `2650.50`):"
+            "Masukkan *Tarikh (Date)* *backtest* (contoh: `2026-05-14` atau `14/05/2026`):"
         ),
         parse_mode="Markdown",
     )
@@ -176,6 +176,7 @@ def handle_outcome_callback(call):
         "route": session.get("route", "-"),
         "direction": session.get("direction", "-"),
         "timeframe": session.get("timeframe", "-"),
+        "date": session.get("date", "-"),
         "entry": session.get("entry", "-"),
         "sl": session.get("sl", "-"),
         "tp": session.get("tp", "-"),
@@ -192,6 +193,7 @@ def handle_outcome_callback(call):
         text=(
             "📝 *Rekod Backtest Disimpan*\n"
             f"• *Keputusan:* *{badge}*\n"
+            f"• *Date:* `{record['date']}`\n"
             f"• *Setup:* {record['route']}\n"
             f"• *Timeframe:* {record['timeframe']}\n"
             f"• *Entry:* `{record['entry']}`\n"
@@ -210,13 +212,22 @@ def handle_flow_inputs(message):
     step = session.get("step")
     raw_text = (message.text or "").strip()
 
-    if step == "awaiting_entry":
+    if step == "awaiting_date":
+        session["date"] = raw_text
+        session["step"] = "awaiting_entry"
+        user_sessions[user_id] = session
+        bot.send_message(
+            message.chat.id,
+            f"✅ Date: `{raw_text}`\nSekarang masukkan *harga Entry* XAUUSD (contoh: `3700.17`):",
+            parse_mode="Markdown",
+        )
+    elif step == "awaiting_entry":
         session["entry"] = raw_text
         session["step"] = "awaiting_sl"
         user_sessions[user_id] = session
         bot.send_message(
             message.chat.id,
-            f"✅ Entry: `{raw_text}`\nSekarang masukkan *Stop Loss (SL)* (contoh: `2645.00`):",
+            f"✅ Entry: `{raw_text}`\nSekarang masukkan *Stop Loss (SL)* atau catatan cutloss (contoh: `CL` atau `2645.00`):",
             parse_mode="Markdown",
         )
     elif step == "awaiting_sl":
@@ -225,7 +236,7 @@ def handle_flow_inputs(message):
         user_sessions[user_id] = session
         bot.send_message(
             message.chat.id,
-            f"✅ SL: `{raw_text}`\nSekarang masukkan *Take Profit (TP)* atau catatan (contoh: `2662.00` atau `TP1 hit`):",
+            f"✅ SL: `{raw_text}`\nSekarang masukkan *Take Profit (TP)* atau catatan (contoh: `3695.17` atau `TP1 hit`):",
             parse_mode="Markdown",
         )
     elif step == "awaiting_tp":
