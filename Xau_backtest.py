@@ -11,8 +11,9 @@ if not BOT_TOKEN:
 bot = telebot.TeleBot(BOT_TOKEN)
 app = Flask(__name__)
 
-# Simpan status sesi backtest sementara mengikut user_id
+# Simpan status sesi aktif & sejarah trade sementara mengikut user_id
 user_sessions = {}
+user_records = {}
 
 ROUTES = {
     "BUY (H1 -> M5)": "BUY",
@@ -31,7 +32,7 @@ def main_menu_keyboard():
     kb = ReplyKeyboardMarkup(resize_keyboard=True)
     kb.row(KeyboardButton("BUY (H1 -> M5)"), KeyboardButton("SELL (H1 -> M5)"))
     kb.row(KeyboardButton("BUY (H1 -> M3)"), KeyboardButton("SELL (H1 -> M3)"))
-    kb.row(KeyboardButton("Reset / Batal"))
+    kb.row(KeyboardButton("Laporan"), KeyboardButton("Reset / Batal"))
     return kb
 
 
@@ -49,17 +50,64 @@ def timeframe_inline_keyboard():
     return markup
 
 
+def outcome_inline_keyboard():
+    markup = InlineKeyboardMarkup()
+    markup.row(
+        InlineKeyboardButton("✅ PROFIT", callback_data="res_PROFIT"),
+        InlineKeyboardButton("❌ LOSS", callback_data="res_LOSS"),
+    )
+    return markup
+
+
+def build_report_text(user_id):
+    records = user_records.get(user_id, [])
+    total = len(records)
+    profit_count = sum(1 for r in records if r.get("outcome") == "PROFIT")
+    loss_count = sum(1 for r in records if r.get("outcome") == "LOSS")
+    win_rate = (profit_count / total * 100) if total > 0 else 0.0
+
+    lines = [
+        "📈 *Laporan Backtest XAUUSD*",
+        f"• *Jumlah Trade:* {total}",
+        f"• *Profit:* {profit_count}",
+        f"• *Loss:* {loss_count}",
+        f"• *Win Rate:* {win_rate:.1f}%",
+    ]
+
+    if records:
+        lines.append("\n🗂️ *5 Rekod Terakhir:*")
+        for idx, r in enumerate(records[-5:], start=max(1, total - 4)):
+            badge = "✅" if r.get("outcome") == "PROFIT" else "❌"
+            lines.append(
+                f"{idx}. {badge} *{r.get('outcome')}* | {r.get('route')} ({r.get('timeframe')}) "
+                f"| E: `{r.get('entry')}` | SL: `{r.get('sl')}` | TP/Nota: `{r.get('tp')}`"
+            )
+    else:
+        lines.append("\n_Belum ada trade direkodkan dalam sesi ini._")
+
+    return "\n".join(lines)
+
+
 @bot.message_handler(commands=["start"])
 def handle_start(message):
     user_id = message.from_user.id
     user_sessions[user_id] = {"step": "idle"}
+    user_records.setdefault(user_id, [])
     text = (
         "📊 *XAUUSD Backtest Bot*\n\n"
         "Pilih arah & laluan *setup* untuk mula merekod *backtest*:\n"
         "• *H1 -> M5* (`BUY` / `SELL`)\n"
-        "• *H1 -> M3* (`BUY` / `SELL`)"
+        "• *H1 -> M3* (`BUY` / `SELL`)\n\n"
+        "Tekan *Laporan* bila-bila masa untuk lihat jumlah *Profit* dan *Loss*."
     )
     bot.send_message(message.chat.id, text, parse_mode="Markdown", reply_markup=main_menu_keyboard())
+
+
+@bot.message_handler(func=lambda m: m.text == "Laporan")
+def handle_report(message):
+    user_id = message.from_user.id
+    report_text = build_report_text(user_id)
+    bot.send_message(message.chat.id, report_text, parse_mode="Markdown", reply_markup=main_menu_keyboard())
 
 
 @bot.message_handler(func=lambda m: m.text == "Reset / Batal")
@@ -68,7 +116,7 @@ def handle_reset(message):
     user_sessions[user_id] = {"step": "idle"}
     bot.send_message(
         message.chat.id,
-        "♻️ Sesi *backtest* telah di-reset. Pilih *setup* untuk mula semula.",
+        "♻️ Sesi input semasa telah di-reset. Rekod *Laporan* anda masih disimpan selagi servis aktif.",
         parse_mode="Markdown",
         reply_markup=main_menu_keyboard(),
     )
@@ -114,6 +162,47 @@ def handle_timeframe_callback(call):
     )
 
 
+@bot.callback_query_handler(func=lambda call: call.data.startswith("res_"))
+def handle_outcome_callback(call):
+    user_id = call.from_user.id
+    outcome = call.data.replace("res_", "")
+    session = user_sessions.get(user_id, {})
+
+    if session.get("step") != "awaiting_outcome":
+        bot.answer_callback_query(call.id, text="Tiada trade menunggu keputusan")
+        return
+
+    record = {
+        "route": session.get("route", "-"),
+        "direction": session.get("direction", "-"),
+        "timeframe": session.get("timeframe", "-"),
+        "entry": session.get("entry", "-"),
+        "sl": session.get("sl", "-"),
+        "tp": session.get("tp", "-"),
+        "outcome": outcome,
+    }
+    user_records.setdefault(user_id, []).append(record)
+    user_sessions[user_id] = {"step": "idle"}
+
+    badge = "✅ PROFIT" if outcome == "PROFIT" else "❌ LOSS"
+    bot.answer_callback_query(call.id, text=f"Direkod sebagai {outcome}")
+    bot.edit_message_text(
+        chat_id=call.message.chat.id,
+        message_id=call.message.message_id,
+        text=(
+            "📝 *Rekod Backtest Disimpan*\n"
+            f"• *Keputusan:* *{badge}*\n"
+            f"• *Setup:* {record['route']}\n"
+            f"• *Timeframe:* {record['timeframe']}\n"
+            f"• *Entry:* `{record['entry']}`\n"
+            f"• *SL:* `{record['sl']}`\n"
+            f"• *TP / Nota:* `{record['tp']}`\n\n"
+            "Tekan *Laporan* untuk semak jumlah *Profit* & *Loss*."
+        ),
+        parse_mode="Markdown",
+    )
+
+
 @bot.message_handler(func=lambda m: True)
 def handle_flow_inputs(message):
     user_id = message.from_user.id
@@ -136,28 +225,23 @@ def handle_flow_inputs(message):
         user_sessions[user_id] = session
         bot.send_message(
             message.chat.id,
-            f"✅ SL: `{raw_text}`\nSekarang masukkan *Take Profit (TP)* atau catatan hasil (contoh: `2662.00` atau `TP1 hit`):",
+            f"✅ SL: `{raw_text}`\nSekarang masukkan *Take Profit (TP)* atau catatan (contoh: `2662.00` atau `TP1 hit`):",
             parse_mode="Markdown",
         )
     elif step == "awaiting_tp":
         session["tp"] = raw_text
-        session["step"] = "idle"
+        session["step"] = "awaiting_outcome"
         user_sessions[user_id] = session
-
-        summary = (
-            "📝 *Rekod Backtest XAUUSD*\n"
-            f"• *Setup:* {session.get('route', '-')}\n"
-            f"• *Timeframe:* {session.get('timeframe', '-')}\n"
-            f"• *Entry:* `{session.get('entry', '-')}`\n"
-            f"• *SL:* `{session.get('sl', '-')}`\n"
-            f"• *TP / Nota:* `{session.get('tp', '-')}`\n\n"
-            "Pilih *setup* di bawah untuk catat *backtest* seterusnya."
+        bot.send_message(
+            message.chat.id,
+            f"✅ TP / Nota: `{raw_text}`\nPilih keputusan *trade* ini:",
+            parse_mode="Markdown",
+            reply_markup=outcome_inline_keyboard(),
         )
-        bot.send_message(message.chat.id, summary, parse_mode="Markdown", reply_markup=main_menu_keyboard())
     else:
         bot.send_message(
             message.chat.id,
-            "Guna butang *setup* di bawah, atau hantar `/start`.",
+            "Guna butang *setup* atau *Laporan* di bawah, atau hantar `/start`.",
             parse_mode="Markdown",
             reply_markup=main_menu_keyboard(),
         )
