@@ -1,0 +1,1 @@
+# Xau_backtest_bot2
