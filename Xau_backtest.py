@@ -14,6 +14,13 @@ app = Flask(__name__)
 # Simpan status sesi backtest sementara mengikut user_id
 user_sessions = {}
 
+ROUTES = {
+    "BUY (H1 -> M5)": "BUY",
+    "SELL (H1 -> M5)": "SELL",
+    "BUY (H1 -> M3)": "BUY",
+    "SELL (H1 -> M3)": "SELL",
+}
+
 
 @app.route("/")
 def home():
@@ -22,7 +29,8 @@ def home():
 
 def main_menu_keyboard():
     kb = ReplyKeyboardMarkup(resize_keyboard=True)
-    kb.row(KeyboardButton("BUY (H4 -> M1)"), KeyboardButton("SELL (H4 -> M1)"))
+    kb.row(KeyboardButton("BUY (H1 -> M5)"), KeyboardButton("SELL (H1 -> M5)"))
+    kb.row(KeyboardButton("BUY (H1 -> M3)"), KeyboardButton("SELL (H1 -> M3)"))
     kb.row(KeyboardButton("Reset / Batal"))
     return kb
 
@@ -30,12 +38,12 @@ def main_menu_keyboard():
 def timeframe_inline_keyboard():
     markup = InlineKeyboardMarkup()
     markup.row(
-        InlineKeyboardButton("H4", callback_data="tf_H4"),
         InlineKeyboardButton("H1", callback_data="tf_H1"),
         InlineKeyboardButton("M15", callback_data="tf_M15"),
     )
     markup.row(
         InlineKeyboardButton("M5", callback_data="tf_M5"),
+        InlineKeyboardButton("M3", callback_data="tf_M3"),
         InlineKeyboardButton("M1", callback_data="tf_M1"),
     )
     return markup
@@ -47,9 +55,9 @@ def handle_start(message):
     user_sessions[user_id] = {"step": "idle"}
     text = (
         "📊 *XAUUSD Backtest Bot*\n\n"
-        "Pilih arah *setup* untuk mula merekod *backtest*:\n"
-        "• *BUY (H4 -> M1)*\n"
-        "• *SELL (H4 -> M1)*"
+        "Pilih arah & laluan *setup* untuk mula merekod *backtest*:\n"
+        "• *H1 -> M5* (`BUY` / `SELL`)\n"
+        "• *H1 -> M3* (`BUY` / `SELL`)"
     )
     bot.send_message(message.chat.id, text, parse_mode="Markdown", reply_markup=main_menu_keyboard())
 
@@ -60,24 +68,25 @@ def handle_reset(message):
     user_sessions[user_id] = {"step": "idle"}
     bot.send_message(
         message.chat.id,
-        "♻️ Sesi *backtest* telah di-reset. Pilih *BUY (H4 -> M1)* atau *SELL (H4 -> M1)* untuk mula semula.",
+        "♻️ Sesi *backtest* telah di-reset. Pilih *setup* untuk mula semula.",
         parse_mode="Markdown",
         reply_markup=main_menu_keyboard(),
     )
 
 
-@bot.message_handler(func=lambda m: m.text in ["BUY (H4 -> M1)", "SELL (H4 -> M1)"])
+@bot.message_handler(func=lambda m: m.text in ROUTES)
 def handle_direction(message):
     user_id = message.from_user.id
-    direction = "BUY" if message.text.startswith("BUY") else "SELL"
+    route_text = message.text
+    direction = ROUTES[route_text]
     user_sessions[user_id] = {
         "step": "awaiting_tf",
         "direction": direction,
-        "route": message.text,
+        "route": route_text,
     }
     bot.send_message(
         message.chat.id,
-        f"Arah dipilih: *{message.text}*\nPilih *timeframe* rujukan yang sedang anda semak:",
+        f"Setup dipilih: *{route_text}*\nPilih *timeframe* rujukan yang sedang anda semak:",
         parse_mode="Markdown",
         reply_markup=timeframe_inline_keyboard(),
     )
@@ -87,7 +96,7 @@ def handle_direction(message):
 def handle_timeframe_callback(call):
     user_id = call.from_user.id
     tf = call.data.replace("tf_", "")
-    session = user_sessions.get(user_id, {"step": "idle", "direction": "BUY", "route": "BUY (H4 -> M1)"})
+    session = user_sessions.get(user_id, {"step": "idle", "direction": "BUY", "route": "BUY (H1 -> M5)"})
     session["timeframe"] = tf
     session["step"] = "awaiting_entry"
     user_sessions[user_id] = session
@@ -137,18 +146,18 @@ def handle_flow_inputs(message):
 
         summary = (
             "📝 *Rekod Backtest XAUUSD*\n"
-            f"• *Arah:* {session.get('route', '-')}\n"
+            f"• *Setup:* {session.get('route', '-')}\n"
             f"• *Timeframe:* {session.get('timeframe', '-')}\n"
             f"• *Entry:* `{session.get('entry', '-')}`\n"
             f"• *SL:* `{session.get('sl', '-')}`\n"
             f"• *TP / Nota:* `{session.get('tp', '-')}`\n\n"
-            "Tekan *BUY (H4 -> M1)* atau *SELL (H4 -> M1)* untuk catat *setup* seterusnya."
+            "Pilih *setup* di bawah untuk catat *backtest* seterusnya."
         )
         bot.send_message(message.chat.id, summary, parse_mode="Markdown", reply_markup=main_menu_keyboard())
     else:
         bot.send_message(
             message.chat.id,
-            "Guna butang *BUY (H4 -> M1)* atau *SELL (H4 -> M1)* di bawah, atau hantar `/start`.",
+            "Guna butang *setup* di bawah, atau hantar `/start`.",
             parse_mode="Markdown",
             reply_markup=main_menu_keyboard(),
         )
@@ -164,4 +173,3 @@ if __name__ == "__main__":
     bot_thread.start()
     port = int(os.environ.get("PORT", 10000))
     app.run(host="0.0.0.0", port=port)
-
