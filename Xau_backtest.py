@@ -25,6 +25,8 @@ ROUTES = {
     "SELL (H1 -> M5)": ("SELL", "H1 -> M5"),
     "BUY (H1 -> M3)": ("BUY", "H1 -> M3"),
     "SELL (H1 -> M3)": ("SELL", "H1 -> M3"),
+    "BUY (H1 -> M1)": ("BUY", "H1 -> M1"),
+    "SELL (H1 -> M1)": ("SELL", "H1 -> M1"),
 }
 
 
@@ -120,6 +122,7 @@ def main_menu_keyboard():
     kb = ReplyKeyboardMarkup(resize_keyboard=True)
     kb.row(KeyboardButton("BUY (H1 -> M5)"), KeyboardButton("SELL (H1 -> M5)"))
     kb.row(KeyboardButton("BUY (H1 -> M3)"), KeyboardButton("SELL (H1 -> M3)"))
+    kb.row(KeyboardButton("BUY (H1 -> M1)"), KeyboardButton("SELL (H1 -> M1)"))
     kb.row(KeyboardButton("Laporan"), KeyboardButton("Padam Rekod"))
     kb.row(KeyboardButton("Reset / Batal"))
     return kb
@@ -182,7 +185,8 @@ def handle_start(message):
         "📊 *XAUUSD Backtest Bot*\n\n"
         "Pilih arah & laluan *setup* di bawah untuk mula merekod *backtest*:\n"
         "• *H1 -> M5* (`BUY` / `SELL`)\n"
-        "• *H1 -> M3* (`BUY` / `SELL`)"
+        "• *H1 -> M3* (`BUY` / `SELL`)\n"
+        "• *H1 -> M1* (`BUY` / `SELL`)"
     )
     bot.send_message(message.chat.id, text, parse_mode="Markdown", reply_markup=main_menu_keyboard())
 
