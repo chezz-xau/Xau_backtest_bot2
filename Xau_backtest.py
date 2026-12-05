@@ -21,10 +21,10 @@ app = Flask(__name__)
 user_sessions = {}
 
 ROUTES = {
-    "BUY (H1 -> M5)": "BUY",
-    "SELL (H1 -> M5)": "SELL",
-    "BUY (H1 -> M3)": "BUY",
-    "SELL (H1 -> M3)": "SELL",
+    "BUY (H1 -> M5)": ("BUY", "H1 -> M5"),
+    "SELL (H1 -> M5)": ("SELL", "H1 -> M5"),
+    "BUY (H1 -> M3)": ("BUY", "H1 -> M3"),
+    "SELL (H1 -> M3)": ("SELL", "H1 -> M3"),
 }
 
 
@@ -42,7 +42,7 @@ def init_db():
                     user_id BIGINT NOT NULL,
                     route VARCHAR(50) NOT NULL,
                     direction VARCHAR(10) NOT NULL,
-                    timeframe VARCHAR(10) NOT NULL,
+                    timeframe VARCHAR(20) NOT NULL,
                     trade_date VARCHAR(50) NOT NULL,
                     entry VARCHAR(50) NOT NULL,
                     sl VARCHAR(50) NOT NULL,
@@ -125,20 +125,6 @@ def main_menu_keyboard():
     return kb
 
 
-def timeframe_inline_keyboard():
-    markup = InlineKeyboardMarkup()
-    markup.row(
-        InlineKeyboardButton("H1", callback_data="tf_H1"),
-        InlineKeyboardButton("M15", callback_data="tf_M15"),
-    )
-    markup.row(
-        InlineKeyboardButton("M5", callback_data="tf_M5"),
-        InlineKeyboardButton("M3", callback_data="tf_M3"),
-        InlineKeyboardButton("M1", callback_data="tf_M1"),
-    )
-    return markup
-
-
 def outcome_inline_keyboard():
     markup = InlineKeyboardMarkup()
     markup.row(
@@ -150,7 +136,6 @@ def outcome_inline_keyboard():
 
 def delete_records_keyboard(records):
     markup = InlineKeyboardMarkup()
-    # Papar 10 rekod terkini supaya senang pilih yang mahu dipadam
     recent = records[-10:]
     for idx, r in enumerate(recent, start=max(1, len(records) - len(recent) + 1)):
         badge = "✅" if r["outcome"] == "PROFIT" else "❌"
@@ -180,7 +165,7 @@ def build_report_text(user_id):
         for idx, r in enumerate(records[-5:], start=max(1, total - 4)):
             badge = "✅" if r["outcome"] == "PROFIT" else "❌"
             lines.append(
-                f"{idx}. {badge} *{r['outcome']}* | `{r['trade_date']}` | {r['route']} ({r['timeframe']}) "
+                f"{idx}. {badge} *{r['outcome']}* | `{r['trade_date']}` | {r['route']} "
                 f"| E: `{r['entry']}` | SL: `{r['sl']}` | TP/Nota: `{r['tp']}`"
             )
     else:
@@ -195,10 +180,9 @@ def handle_start(message):
     user_sessions[user_id] = {"step": "idle"}
     text = (
         "📊 *XAUUSD Backtest Bot*\n\n"
-        "Pilih arah & laluan *setup* untuk mula merekod *backtest*:\n"
+        "Pilih arah & laluan *setup* di bawah untuk mula merekod *backtest*:\n"
         "• *H1 -> M5* (`BUY` / `SELL`)\n"
-        "• *H1 -> M3* (`BUY` / `SELL`)\n\n"
-        "Rekod disimpan ke *database* dan boleh dipadam satu per satu melalui *Padam Rekod*."
+        "• *H1 -> M3* (`BUY` / `SELL`)"
     )
     bot.send_message(message.chat.id, text, parse_mode="Markdown", reply_markup=main_menu_keyboard())
 
@@ -288,38 +272,17 @@ def handle_reset(message):
 def handle_direction(message):
     user_id = message.from_user.id
     route_text = message.text
-    direction = ROUTES[route_text]
+    direction, tf_label = ROUTES[route_text]
     user_sessions[user_id] = {
-        "step": "awaiting_tf",
+        "step": "awaiting_date",
         "direction": direction,
         "route": route_text,
+        "timeframe": tf_label,
     }
     bot.send_message(
         message.chat.id,
-        f"Setup dipilih: *{route_text}*\nPilih *timeframe* rujukan yang sedang anda semak:",
-        parse_mode="Markdown",
-        reply_markup=timeframe_inline_keyboard(),
-    )
-
-
-@bot.callback_query_handler(func=lambda call: call.data.startswith("tf_"))
-def handle_timeframe_callback(call):
-    user_id = call.from_user.id
-    tf = call.data.replace("tf_", "")
-    session = user_sessions.get(user_id, {"step": "idle", "direction": "BUY", "route": "BUY (H1 -> M5)"})
-    session["timeframe"] = tf
-    session["step"] = "awaiting_date"
-    user_sessions[user_id] = session
-
-    bot.answer_callback_query(call.id, text=f"Timeframe {tf} dipilih")
-    bot.edit_message_text(
-        chat_id=call.message.chat.id,
-        message_id=call.message.message_id,
-        text=(
-            f"📌 *Setup:* {session.get('route')}\n"
-            f"🕒 *Timeframe:* {tf}\n\n"
-            "Masukkan *Tarikh (Date)* *backtest* (contoh: `2026-05-14` atau `14/05/2026`):"
-        ),
+        f"📌 *Setup:* {route_text}\n\n"
+        "Masukkan *Tarikh (Date)* *backtest* (contoh: `4/12/2026` atau `2026-12-04`):",
         parse_mode="Markdown",
     )
 
@@ -348,7 +311,6 @@ def handle_outcome_callback(call):
             f"• *Keputusan:* *{badge}*\n"
             f"• *Date:* `{saved['trade_date']}`\n"
             f"• *Setup:* {saved['route']}\n"
-            f"• *Timeframe:* {saved['timeframe']}\n"
             f"• *Entry:* `{saved['entry']}`\n"
             f"• *SL:* `{saved['sl']}`\n"
             f"• *TP / Nota:* `{saved['tp']}`\n\n"
@@ -371,7 +333,7 @@ def handle_flow_inputs(message):
         user_sessions[user_id] = session
         bot.send_message(
             message.chat.id,
-            f"✅ Date: `{raw_text}`\nSekarang masukkan *harga Entry* XAUUSD (contoh: `3700.17`):",
+            f"✅ Date: `{raw_text}`\nSekarang masukkan *harga Entry* XAUUSD (contoh: `3708.08`):",
             parse_mode="Markdown",
         )
     elif step == "awaiting_entry":
@@ -389,7 +351,7 @@ def handle_flow_inputs(message):
         user_sessions[user_id] = session
         bot.send_message(
             message.chat.id,
-            f"✅ SL: `{raw_text}`\nSekarang masukkan *Take Profit (TP)* atau catatan (contoh: `3695.17` atau `TP1 hit`):",
+            f"✅ SL: `{raw_text}`\nSekarang masukkan *Take Profit (TP)* atau catatan (contoh: `Tp1 hit` atau `3695.17`):",
             parse_mode="Markdown",
         )
     elif step == "awaiting_tp":
