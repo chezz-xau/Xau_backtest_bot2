@@ -21,12 +21,6 @@ app = Flask(__name__)
 user_sessions = {}
 
 ROUTES = {
-    "BUY (H1 -> M5)": ("BUY", "H1 -> M5"),
-    "SELL (H1 -> M5)": ("SELL", "H1 -> M5"),
-    "BUY (H1 -> M3)": ("BUY", "H1 -> M3"),
-    "SELL (H1 -> M3)": ("SELL", "H1 -> M3"),
-    "BUY (H1 -> M1)": ("BUY", "H1 -> M1"),
-    "SELL (H1 -> M1)": ("SELL", "H1 -> M1"),
     "BUY (M30 -> M1)": ("BUY", "M30 -> M1"),
     "SELL (M30 -> M1)": ("SELL", "M30 -> M1"),
 }
@@ -122,9 +116,6 @@ def home():
 
 def main_menu_keyboard():
     kb = ReplyKeyboardMarkup(resize_keyboard=True)
-    kb.row(KeyboardButton("BUY (H1 -> M5)"), KeyboardButton("SELL (H1 -> M5)"))
-    kb.row(KeyboardButton("BUY (H1 -> M3)"), KeyboardButton("SELL (H1 -> M3)"))
-    kb.row(KeyboardButton("BUY (H1 -> M1)"), KeyboardButton("SELL (H1 -> M1)"))
     kb.row(KeyboardButton("BUY (M30 -> M1)"), KeyboardButton("SELL (M30 -> M1)"))
     kb.row(KeyboardButton("Laporan"), KeyboardButton("Padam Rekod"))
     kb.row(KeyboardButton("Reset / Batal"))
@@ -186,10 +177,7 @@ def handle_start(message):
     user_sessions[user_id] = {"step": "idle"}
     text = (
         "📊 *XAUUSD Backtest Bot*\n\n"
-        "Pilih arah & laluan *setup* di bawah untuk mula merekod *backtest*:\n"
-        "• *H1 -> M5* (`BUY` / `SELL`)\n"
-        "• *H1 -> M3* (`BUY` / `SELL`)\n"
-        "• *H1 -> M1* (`BUY` / `SELL`)\n"
+        "Pilih arah *setup* di bawah untuk mula merekod *backtest*:\n"
         "• *M30 -> M1* (`BUY` / `SELL`)"
     )
     bot.send_message(message.chat.id, text, parse_mode="Markdown", reply_markup=main_menu_keyboard())
@@ -290,7 +278,7 @@ def handle_direction(message):
     bot.send_message(
         message.chat.id,
         f"📌 *Setup:* {route_text}\n\n"
-        "Masukkan *Tarikh (Date)* *backtest* (contoh: `4/12/2026` atau `2026-12-04`):",
+        "Masukkan *Tarikh (Date)* *backtest* (contoh: `7/12/2026` atau `2026-12-07`):",
         parse_mode="Markdown",
     )
 
