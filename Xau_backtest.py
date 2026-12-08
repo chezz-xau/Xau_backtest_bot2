@@ -158,6 +158,27 @@ def build_report_text(user_id):
     ]
 
     if records:
+        grouped_dates = {}
+        ordered_dates = []
+        for r in records:
+            d = (r["trade_date"] or "-").strip()
+            if d not in grouped_dates:
+                grouped_dates[d] = {"total": 0, "profit": 0, "loss": 0}
+                ordered_dates.append(d)
+            grouped_dates[d]["total"] += 1
+            if r["outcome"] == "PROFIT":
+                grouped_dates[d]["profit"] += 1
+            else:
+                grouped_dates[d]["loss"] += 1
+
+        lines.append("\n📅 *Ringkasan Ikut Tarikh:*")
+        for d in ordered_dates:
+            stats = grouped_dates[d]
+            d_wr = (stats["profit"] / stats["total"] * 100) if stats["total"] > 0 else 0.0
+            lines.append(
+                f"• `{d}`: *{stats['total']}* trade (✅ {stats['profit']} | ❌ {stats['loss']} | {d_wr:.1f}%)"
+            )
+
         lines.append("\n🗂️ *5 Rekod Terakhir:*")
         for idx, r in enumerate(records[-5:], start=max(1, total - 4)):
             badge = "✅" if r["outcome"] == "PROFIT" else "❌"
@@ -278,7 +299,7 @@ def handle_direction(message):
     bot.send_message(
         message.chat.id,
         f"📌 *Setup:* {route_text}\n\n"
-        "Masukkan *Tarikh (Date)* *backtest* (contoh: `7/12/2026` atau `2026-12-07`):",
+        "Masukkan *Tarikh (Date)* *backtest* (contoh: `8/12/2026` atau `2026-12-08`):",
         parse_mode="Markdown",
     )
 
@@ -380,3 +401,4 @@ if __name__ == "__main__":
     bot_thread.start()
     port = int(os.environ.get("PORT", 10000))
     app.run(host="0.0.0.0", port=port)
+
