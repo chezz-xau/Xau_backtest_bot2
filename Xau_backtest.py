@@ -21,14 +21,14 @@ app = Flask(__name__)
 # Simpan status input sementara sahaja (rekod disimpan dalam Neon)
 user_sessions = {}
 
-BACKTEST_ROUTES = {
-    "BUY (M30 -> M1)": ("BUY", "M30 -> M1", "BACKTEST"),
-    "SELL (M30 -> M1)": ("SELL", "M30 -> M1", "BACKTEST"),
-}
-
 ACCOUNT_MODES = {
     "Trade Demo": ("LIVE_DEMO", "DEMO"),
     "Trade Real": ("LIVE_REAL", "REAL"),
+}
+
+DIRECTION_BUTTONS = {
+    "BUY (M30 -> M1)": ("BUY", "M30 -> M1"),
+    "SELL (M30 -> M1)": ("SELL", "M30 -> M1"),
 }
 
 
@@ -171,9 +171,15 @@ def home():
 
 def main_menu_keyboard():
     kb = ReplyKeyboardMarkup(resize_keyboard=True)
-    kb.row(KeyboardButton("BUY (M30 -> M1)"), KeyboardButton("SELL (M30 -> M1)"))
     kb.row(KeyboardButton("Trade Demo"), KeyboardButton("Trade Real"))
     kb.row(KeyboardButton("Laporan"), KeyboardButton("Padam Rekod"))
+    kb.row(KeyboardButton("Reset / Batal"))
+    return kb
+
+
+def direction_menu_keyboard():
+    kb = ReplyKeyboardMarkup(resize_keyboard=True)
+    kb.row(KeyboardButton("BUY (M30 -> M1)"), KeyboardButton("SELL (M30 -> M1)"))
     kb.row(KeyboardButton("Reset / Batal"))
     return kb
 
@@ -193,7 +199,7 @@ def delete_records_keyboard(records):
     for idx, r in enumerate(recent, start=max(1, len(records) - len(recent) + 1)):
         badge = "✅" if r["outcome"] == "PROFIT" else "❌"
         acc = r.get("account_type") or "BACKTEST"
-        label = f"🗑️ #{idx} [{acc}] {badge} {r['trade_date']} | E:{r['entry']}"
+        label = f"🗑️ #{idx} [{acc}] {badge} {r['trade_date']} | {r['route']} | E:{r['entry']}"
         markup.row(InlineKeyboardButton(label, callback_data=f"del_{r['id']}"))
     markup.row(InlineKeyboardButton("✖️ Tutup Pilihan", callback_data="del_cancel"))
     return markup
@@ -274,10 +280,8 @@ def handle_start(message):
     user_id = message.from_user.id
     user_sessions[user_id] = {"step": "idle"}
     text = (
-        "📊 *XAUUSD Backtest & Trade Bot*\n\n"
-        "Pilih butang di bawah untuk mula merekod:\n"
-        "• *BUY (M30 -> M1)* / *SELL (M30 -> M1)* *(Backtest)*\n"
-        "• *Trade Demo* / *Trade Real*"
+        "📊 *XAUUSD Trade & Backtest Bot*\n\n"
+        "Pilih *Trade Demo* atau *Trade Real* di bawah, kemudian pilih arah *BUY / SELL (M30 -> M1)*:"
     )
     bot.send_message(message.chat.id, text, parse_mode="Markdown", reply_markup=main_menu_keyboard())
 
@@ -363,43 +367,55 @@ def handle_reset(message):
     )
 
 
-@bot.message_handler(func=lambda m: m.text in BACKTEST_ROUTES)
-def handle_backtest_route(message):
-    user_id = message.from_user.id
-    route_text = message.text
-    direction, tf_label, acc_type = BACKTEST_ROUTES[route_text]
-    user_sessions[user_id] = {
-        "step": "awaiting_date",
-        "direction": direction,
-        "route": route_text,
-        "timeframe": tf_label,
-        "account_type": acc_type,
-    }
-    bot.send_message(
-        message.chat.id,
-        f"📌 *Mod:* {acc_type} | *Setup:* {route_text}\n\n"
-        "Masukkan *Tarikh (Date)* (contoh: `9/12/2026`):",
-        parse_mode="Markdown",
-    )
-
-
 @bot.message_handler(func=lambda m: m.text in ACCOUNT_MODES)
 def handle_account_mode(message):
     user_id = message.from_user.id
     btn_text = message.text
-    route_label, acc_type = ACCOUNT_MODES[btn_text]
+    _, acc_type = ACCOUNT_MODES[btn_text]
     user_sessions[user_id] = {
-        "step": "awaiting_date",
-        "direction": acc_type,
-        "route": route_label,
-        "timeframe": acc_type,
+        "step": "awaiting_direction",
         "account_type": acc_type,
+        "account_label": btn_text,
     }
     bot.send_message(
         message.chat.id,
-        f"📌 *Mod:* *{acc_type}* ({btn_text})\n\n"
-        "Masukkan *Tarikh (Date)* trade (contoh: `9/12/2026`):",
+        f"📌 *Akaun dipilih:* *{acc_type}* ({btn_text})\n\n"
+        "Sekarang pilih arah setup *M30 -> M1* di bawah:",
         parse_mode="Markdown",
+        reply_markup=direction_menu_keyboard(),
+    )
+
+
+@bot.message_handler(func=lambda m: m.text in DIRECTION_BUTTONS)
+def handle_direction_selection(message):
+    user_id = message.from_user.id
+    session = user_sessions.get(user_id, {})
+
+    if session.get("step") != "awaiting_direction" or not session.get("account_type"):
+        bot.send_message(
+            message.chat.id,
+            "Sila pilih *Trade Demo* atau *Trade Real* terlebih dahulu sebelum memilih *BUY / SELL (M30 -> M1)*.",
+            parse_mode="Markdown",
+            reply_markup=main_menu_keyboard(),
+        )
+        return
+
+    dir_text = message.text
+    direction, tf_label = DIRECTION_BUTTONS[dir_text]
+    acc_type = session["account_type"]
+
+    session["direction"] = direction
+    session["timeframe"] = tf_label
+    session["route"] = f"{dir_text} ({acc_type})"
+    session["step"] = "awaiting_date"
+    user_sessions[user_id] = session
+
+    bot.send_message(
+        message.chat.id,
+        f"📌 *Akaun:* *{acc_type}* | *Setup:* {dir_text}\n\n"
+        "Masukkan *Tarikh (Date)* (contoh: `9/12/2026`):",
+        parse_mode="Markdown",
+        reply_markup=main_menu_keyboard(),
     )
 
 
@@ -425,10 +441,10 @@ def handle_outcome_callback(call):
         message_id=call.message.message_id,
         text=(
             "📝 *Rekod Disimpan ke Neon*\n"
-            f"• *Jenis:* *{acc}*\n"
+            f"• *Akaun:* *{acc}*\n"
             f"• *Keputusan:* *{badge}*\n"
             f"• *Date:* `{saved['trade_date']}`\n"
-            f"• *Setup/Mod:* {saved['route']}\n"
+            f"• *Setup:* {saved['route']}\n"
             f"• *Entry:* `{saved['entry']}`\n"
             f"• *SL:* `{saved['sl']}`\n"
             f"• *TP / Nota:* `{saved['tp']}`\n\n"
@@ -491,7 +507,7 @@ def handle_flow_inputs(message):
     else:
         bot.send_message(
             message.chat.id,
-            "Guna butang *backtest*, *Trade Demo*, *Trade Real*, *Laporan*, atau *Padam Rekod* di bawah, atau hantar `/start`.",
+            "Guna butang *Trade Demo*, *Trade Real*, *Laporan*, atau *Padam Rekod* di bawah, atau hantar `/start`.",
             parse_mode="Markdown",
             reply_markup=main_menu_keyboard(),
         )
