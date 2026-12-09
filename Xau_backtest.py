@@ -61,6 +61,18 @@ def format_level_with_pips(entry_raw, level_raw, none_as_tiada=False):
     return trimmed
 
 
+def clean_side_label(record):
+    side = (record.get("direction") or "").strip().upper()
+    if side in ("BUY", "SELL"):
+        return side
+    route = (record.get("route") or "").upper()
+    if "SELL" in route:
+        return "SELL"
+    if "BUY" in route:
+        return "BUY"
+    return side or "-"
+
+
 def get_conn():
     return psycopg2.connect(DATABASE_URL, sslmode="require")
 
@@ -199,7 +211,8 @@ def delete_records_keyboard(records):
     for idx, r in enumerate(recent, start=max(1, len(records) - len(recent) + 1)):
         badge = "✅" if r["outcome"] == "PROFIT" else "❌"
         acc = r.get("account_type") or "BACKTEST"
-        label = f"🗑️ #{idx} [{acc}] {badge} {r['trade_date']} | {r['route']} | E:{r['entry']}"
+        side = clean_side_label(r)
+        label = f"🗑️ #{idx} [{acc}] {r['trade_date']} | {side} | {r['entry']} | {badge}"
         markup.row(InlineKeyboardButton(label, callback_data=f"del_{r['id']}"))
     markup.row(InlineKeyboardButton("✖️ Tutup Pilihan", callback_data="del_cancel"))
     return markup
@@ -261,13 +274,12 @@ def build_report_text(user_id):
 
     if records:
         total = len(records)
-        lines.append("\n🗂️ *5 Rekod Terakhir (Semua):*")
+        lines.append("\n🗂️ *5 Rekod Terakhir:*")
         for idx, r in enumerate(records[-5:], start=max(1, total - 4)):
-            badge = "✅" if r["outcome"] == "PROFIT" else "❌"
-            acc = r.get("account_type") or "BACKTEST"
+            badge = "✅ PROFIT" if r["outcome"] == "PROFIT" else "❌ LOSS"
+            side = clean_side_label(r)
             lines.append(
-                f"{idx}. [{acc}] {badge} *{r['outcome']}* | `{r['trade_date']}` | {r['route']} "
-                f"| E: `{r['entry']}` | SL: `{r['sl']}` | TP/Nota: `{r['tp']}`"
+                f"{idx}. `{r['trade_date']}` | *{side}* | `{r['entry']}` | {badge}"
             )
     else:
         lines.append("\n_Belum ada trade direkodkan._")
