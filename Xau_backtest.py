@@ -1,4 +1,5 @@
 import os
+import re
 import threading
 import psycopg2
 from psycopg2.extras import RealDictCursor
@@ -17,13 +18,47 @@ if not DATABASE_URL:
 bot = telebot.TeleBot(BOT_TOKEN)
 app = Flask(__name__)
 
-# Simpan status input sementara sahaja (rekod trade disimpan dalam Neon)
+# Simpan status input sementara sahaja (rekod disimpan dalam Neon)
 user_sessions = {}
 
-ROUTES = {
-    "BUY (M30 -> M1)": ("BUY", "M30 -> M1"),
-    "SELL (M30 -> M1)": ("SELL", "M30 -> M1"),
+BACKTEST_ROUTES = {
+    "BUY (M30 -> M1)": ("BUY", "M30 -> M1", "BACKTEST"),
+    "SELL (M30 -> M1)": ("SELL", "M30 -> M1", "BACKTEST"),
 }
+
+ACCOUNT_MODES = {
+    "Trade Demo": ("LIVE_DEMO", "DEMO"),
+    "Trade Real": ("LIVE_REAL", "REAL"),
+}
+
+
+def parse_float_value(text):
+    if not text:
+        return None
+    cleaned = text.strip().replace(",", ".")
+    match = re.search(r"-?\d+(?:\.\d+)?", cleaned)
+    if not match or match.group(0) != cleaned:
+        return None
+    try:
+        return float(cleaned)
+    except ValueError:
+        return None
+
+
+def format_level_with_pips(entry_raw, level_raw, none_as_tiada=False):
+    trimmed = (level_raw or "").strip()
+    if none_as_tiada and trimmed.lower() == "tiada":
+        return "Tiada"
+
+    level_val = parse_float_value(trimmed)
+    entry_val = parse_float_value(entry_raw or "")
+
+    if level_val is not None and entry_val is not None:
+        price_diff = abs(entry_val - level_val)
+        pips = price_diff * 10.0
+        return f"{trimmed} ({pips:.1f} pips)"
+
+    return trimmed
 
 
 def get_conn():
@@ -43,11 +78,30 @@ def init_db():
                     timeframe VARCHAR(20) NOT NULL,
                     trade_date VARCHAR(50) NOT NULL,
                     entry VARCHAR(50) NOT NULL,
-                    sl VARCHAR(50) NOT NULL,
+                    sl VARCHAR(100) NOT NULL,
                     tp VARCHAR(100) NOT NULL,
                     outcome VARCHAR(10) NOT NULL,
+                    account_type VARCHAR(20) NOT NULL DEFAULT 'BACKTEST',
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 );
+                """
+            )
+            cur.execute(
+                """
+                ALTER TABLE backtest_records
+                ADD COLUMN IF NOT EXISTS account_type VARCHAR(20) NOT NULL DEFAULT 'BACKTEST';
+                """
+            )
+            cur.execute(
+                """
+                ALTER TABLE backtest_records
+                ALTER COLUMN sl TYPE VARCHAR(100);
+                """
+            )
+            cur.execute(
+                """
+                ALTER TABLE backtest_records
+                ALTER COLUMN tp TYPE VARCHAR(100);
                 """
             )
         conn.commit()
@@ -59,8 +113,8 @@ def add_record(user_id, session):
             cur.execute(
                 """
                 INSERT INTO backtest_records
-                    (user_id, route, direction, timeframe, trade_date, entry, sl, tp, outcome)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    (user_id, route, direction, timeframe, trade_date, entry, sl, tp, outcome, account_type)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING *;
                 """,
                 (
@@ -73,6 +127,7 @@ def add_record(user_id, session):
                     session.get("sl", "-"),
                     session.get("tp", "-"),
                     session.get("outcome", "PROFIT"),
+                    session.get("account_type", "BACKTEST"),
                 ),
             )
             row = cur.fetchone()
@@ -117,6 +172,7 @@ def home():
 def main_menu_keyboard():
     kb = ReplyKeyboardMarkup(resize_keyboard=True)
     kb.row(KeyboardButton("BUY (M30 -> M1)"), KeyboardButton("SELL (M30 -> M1)"))
+    kb.row(KeyboardButton("Trade Demo"), KeyboardButton("Trade Real"))
     kb.row(KeyboardButton("Laporan"), KeyboardButton("Padam Rekod"))
     kb.row(KeyboardButton("Reset / Batal"))
     return kb
@@ -136,54 +192,75 @@ def delete_records_keyboard(records):
     recent = records[-10:]
     for idx, r in enumerate(recent, start=max(1, len(records) - len(recent) + 1)):
         badge = "✅" if r["outcome"] == "PROFIT" else "❌"
-        label = f"🗑️ #{idx} {badge} {r['trade_date']} | {r['route']} | E:{r['entry']}"
+        acc = r.get("account_type") or "BACKTEST"
+        label = f"🗑️ #{idx} [{acc}] {badge} {r['trade_date']} | E:{r['entry']}"
         markup.row(InlineKeyboardButton(label, callback_data=f"del_{r['id']}"))
     markup.row(InlineKeyboardButton("✖️ Tutup Pilihan", callback_data="del_cancel"))
     return markup
 
 
-def build_report_text(user_id):
-    records = get_records(user_id)
-    total = len(records)
-    profit_count = sum(1 for r in records if r["outcome"] == "PROFIT")
-    loss_count = sum(1 for r in records if r["outcome"] == "LOSS")
+def format_section(title, subset):
+    total = len(subset)
+    profit_count = sum(1 for r in subset if r["outcome"] == "PROFIT")
+    loss_count = sum(1 for r in subset if r["outcome"] == "LOSS")
     win_rate = (profit_count / total * 100) if total > 0 else 0.0
 
+    sec_lines = [
+        f"*{title}*",
+        f"• Jumlah: *{total}* | ✅ {profit_count} | ❌ {loss_count} | WR: *{win_rate:.1f}%*",
+    ]
+
+    if not subset:
+        sec_lines.append("  _Tiada rekod._")
+        return "\n".join(sec_lines)
+
+    grouped_dates = {}
+    ordered_dates = []
+    for r in subset:
+        d = (r["trade_date"] or "-").strip()
+        if d not in grouped_dates:
+            grouped_dates[d] = {"total": 0, "profit": 0, "loss": 0}
+            ordered_dates.append(d)
+        grouped_dates[d]["total"] += 1
+        if r["outcome"] == "PROFIT":
+            grouped_dates[d]["profit"] += 1
+        else:
+            grouped_dates[d]["loss"] += 1
+
+    for d in ordered_dates:
+        stats = grouped_dates[d]
+        d_wr = (stats["profit"] / stats["total"] * 100) if stats["total"] > 0 else 0.0
+        sec_lines.append(
+            f"  - `{d}`: *{stats['total']}* (✅ {stats['profit']} | ❌ {stats['loss']} | {d_wr:.1f}%)"
+        )
+
+    return "\n".join(sec_lines)
+
+
+def build_report_text(user_id):
+    records = get_records(user_id)
+    backtest_recs = [r for r in records if (r.get("account_type") or "BACKTEST") == "BACKTEST"]
+    demo_recs = [r for r in records if r.get("account_type") == "DEMO"]
+    real_recs = [r for r in records if r.get("account_type") == "REAL"]
+
     lines = [
-        "📈 *Laporan Backtest XAUUSD*",
-        f"• *Jumlah Trade:* {total}",
-        f"• *Profit:* {profit_count}",
-        f"• *Loss:* {loss_count}",
-        f"• *Win Rate:* {win_rate:.1f}%",
+        "📈 *Laporan Gabungan XAUUSD*",
+        "",
+        format_section("🧪 Backtest (M30 -> M1)", backtest_recs),
+        "",
+        format_section("🎮 Akaun Demo", demo_recs),
+        "",
+        format_section("💰 Akaun Real", real_recs),
     ]
 
     if records:
-        grouped_dates = {}
-        ordered_dates = []
-        for r in records:
-            d = (r["trade_date"] or "-").strip()
-            if d not in grouped_dates:
-                grouped_dates[d] = {"total": 0, "profit": 0, "loss": 0}
-                ordered_dates.append(d)
-            grouped_dates[d]["total"] += 1
-            if r["outcome"] == "PROFIT":
-                grouped_dates[d]["profit"] += 1
-            else:
-                grouped_dates[d]["loss"] += 1
-
-        lines.append("\n📅 *Ringkasan Ikut Tarikh:*")
-        for d in ordered_dates:
-            stats = grouped_dates[d]
-            d_wr = (stats["profit"] / stats["total"] * 100) if stats["total"] > 0 else 0.0
-            lines.append(
-                f"• `{d}`: *{stats['total']}* trade (✅ {stats['profit']} | ❌ {stats['loss']} | {d_wr:.1f}%)"
-            )
-
-        lines.append("\n🗂️ *5 Rekod Terakhir:*")
+        total = len(records)
+        lines.append("\n🗂️ *5 Rekod Terakhir (Semua):*")
         for idx, r in enumerate(records[-5:], start=max(1, total - 4)):
             badge = "✅" if r["outcome"] == "PROFIT" else "❌"
+            acc = r.get("account_type") or "BACKTEST"
             lines.append(
-                f"{idx}. {badge} *{r['outcome']}* | `{r['trade_date']}` | {r['route']} "
+                f"{idx}. [{acc}] {badge} *{r['outcome']}* | `{r['trade_date']}` | {r['route']} "
                 f"| E: `{r['entry']}` | SL: `{r['sl']}` | TP/Nota: `{r['tp']}`"
             )
     else:
@@ -197,9 +274,10 @@ def handle_start(message):
     user_id = message.from_user.id
     user_sessions[user_id] = {"step": "idle"}
     text = (
-        "📊 *XAUUSD Backtest Bot*\n\n"
-        "Pilih arah *setup* di bawah untuk mula merekod *backtest*:\n"
-        "• *M30 -> M1* (`BUY` / `SELL`)"
+        "📊 *XAUUSD Backtest & Trade Bot*\n\n"
+        "Pilih butang di bawah untuk mula merekod:\n"
+        "• *BUY (M30 -> M1)* / *SELL (M30 -> M1)* *(Backtest)*\n"
+        "• *Trade Demo* / *Trade Real*"
     )
     bot.send_message(message.chat.id, text, parse_mode="Markdown", reply_markup=main_menu_keyboard())
 
@@ -285,21 +363,42 @@ def handle_reset(message):
     )
 
 
-@bot.message_handler(func=lambda m: m.text in ROUTES)
-def handle_direction(message):
+@bot.message_handler(func=lambda m: m.text in BACKTEST_ROUTES)
+def handle_backtest_route(message):
     user_id = message.from_user.id
     route_text = message.text
-    direction, tf_label = ROUTES[route_text]
+    direction, tf_label, acc_type = BACKTEST_ROUTES[route_text]
     user_sessions[user_id] = {
         "step": "awaiting_date",
         "direction": direction,
         "route": route_text,
         "timeframe": tf_label,
+        "account_type": acc_type,
     }
     bot.send_message(
         message.chat.id,
-        f"📌 *Setup:* {route_text}\n\n"
-        "Masukkan *Tarikh (Date)* *backtest* (contoh: `8/12/2026` atau `2026-12-08`):",
+        f"📌 *Mod:* {acc_type} | *Setup:* {route_text}\n\n"
+        "Masukkan *Tarikh (Date)* (contoh: `9/12/2026`):",
+        parse_mode="Markdown",
+    )
+
+
+@bot.message_handler(func=lambda m: m.text in ACCOUNT_MODES)
+def handle_account_mode(message):
+    user_id = message.from_user.id
+    btn_text = message.text
+    route_label, acc_type = ACCOUNT_MODES[btn_text]
+    user_sessions[user_id] = {
+        "step": "awaiting_date",
+        "direction": acc_type,
+        "route": route_label,
+        "timeframe": acc_type,
+        "account_type": acc_type,
+    }
+    bot.send_message(
+        message.chat.id,
+        f"📌 *Mod:* *{acc_type}* ({btn_text})\n\n"
+        "Masukkan *Tarikh (Date)* trade (contoh: `9/12/2026`):",
         parse_mode="Markdown",
     )
 
@@ -319,19 +418,21 @@ def handle_outcome_callback(call):
     user_sessions[user_id] = {"step": "idle"}
 
     badge = "✅ PROFIT" if outcome == "PROFIT" else "❌ LOSS"
+    acc = saved.get("account_type") or "BACKTEST"
     bot.answer_callback_query(call.id, text=f"Disimpan ke database: {outcome}")
     bot.edit_message_text(
         chat_id=call.message.chat.id,
         message_id=call.message.message_id,
         text=(
-            "📝 *Rekod Backtest Disimpan ke Neon*\n"
+            "📝 *Rekod Disimpan ke Neon*\n"
+            f"• *Jenis:* *{acc}*\n"
             f"• *Keputusan:* *{badge}*\n"
             f"• *Date:* `{saved['trade_date']}`\n"
-            f"• *Setup:* {saved['route']}\n"
+            f"• *Setup/Mod:* {saved['route']}\n"
             f"• *Entry:* `{saved['entry']}`\n"
             f"• *SL:* `{saved['sl']}`\n"
             f"• *TP / Nota:* `{saved['tp']}`\n\n"
-            "Tekan *Laporan* untuk semak jumlah *Profit* & *Loss*."
+            "Tekan *Laporan* untuk semak pecahan *Backtest*, *Demo*, dan *Real*."
         ),
         parse_mode="Markdown",
     )
@@ -350,7 +451,7 @@ def handle_flow_inputs(message):
         user_sessions[user_id] = session
         bot.send_message(
             message.chat.id,
-            f"✅ Date: `{raw_text}`\nSekarang masukkan *harga Entry* XAUUSD (contoh: `3708.08`):",
+            f"✅ Date: `{raw_text}`\nSekarang masukkan *harga Entry* XAUUSD (contoh: `3775.39`):",
             parse_mode="Markdown",
         )
     elif step == "awaiting_entry":
@@ -359,32 +460,38 @@ def handle_flow_inputs(message):
         user_sessions[user_id] = session
         bot.send_message(
             message.chat.id,
-            f"✅ Entry: `{raw_text}`\nSekarang masukkan *Stop Loss (SL)* atau catatan cutloss (contoh: `CL` atau `2645.00`):",
+            f"✅ Entry: `{raw_text}`\n"
+            "Sekarang masukkan *level Stop Loss (SL)* (contoh: `3780.00` — jumlah *pips* akan dikira automatik), "
+            "atau taip `tiada` jika tiada *cutloss*:",
             parse_mode="Markdown",
         )
     elif step == "awaiting_sl":
-        session["sl"] = raw_text
+        formatted_sl = format_level_with_pips(session.get("entry", ""), raw_text, none_as_tiada=True)
+        session["sl"] = formatted_sl
         session["step"] = "awaiting_tp"
         user_sessions[user_id] = session
         bot.send_message(
             message.chat.id,
-            f"✅ SL: `{raw_text}`\nSekarang masukkan *Take Profit (TP)* atau catatan (contoh: `Tp1 hit` atau `3695.17`):",
+            f"✅ SL: `{formatted_sl}`\n"
+            "Sekarang masukkan *level Take Profit (TP)* (contoh: `3695.17` — jumlah *pips* akan dikira automatik) "
+            "atau catatan (contoh: `Tp1 hit`):",
             parse_mode="Markdown",
         )
     elif step == "awaiting_tp":
-        session["tp"] = raw_text
+        formatted_tp = format_level_with_pips(session.get("entry", ""), raw_text, none_as_tiada=False)
+        session["tp"] = formatted_tp
         session["step"] = "awaiting_outcome"
         user_sessions[user_id] = session
         bot.send_message(
             message.chat.id,
-            f"✅ TP / Nota: `{raw_text}`\nPilih keputusan *trade* ini:",
+            f"✅ TP / Nota: `{formatted_tp}`\nPilih keputusan *trade* ini:",
             parse_mode="Markdown",
             reply_markup=outcome_inline_keyboard(),
         )
     else:
         bot.send_message(
             message.chat.id,
-            "Guna butang *setup*, *Laporan*, atau *Padam Rekod* di bawah, atau hantar `/start`.",
+            "Guna butang *backtest*, *Trade Demo*, *Trade Real*, *Laporan*, atau *Padam Rekod* di bawah, atau hantar `/start`.",
             parse_mode="Markdown",
             reply_markup=main_menu_keyboard(),
         )
@@ -401,4 +508,3 @@ if __name__ == "__main__":
     bot_thread.start()
     port = int(os.environ.get("PORT", 10000))
     app.run(host="0.0.0.0", port=port)
-
