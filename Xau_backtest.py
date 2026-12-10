@@ -242,10 +242,12 @@ def delete_records_for_date_keyboard(records, target_date):
         badge = "✅" if r["outcome"] == "PROFIT" else "❌"
         acc = r.get("account_type") or "BACKTEST"
         side = clean_side_label(r)
-        label = f"🗑️ #{global_idx} [{acc}] {r['trade_date']} | {side} | {r['entry']} | {badge}"
+        side_short = "B" if side == "BUY" else ("S" if side == "SELL" else side)
+        entry_clean = (r["entry"] or "").strip()
+        label = f"#{global_idx} [{acc}] {side_short} | {entry_clean} | {badge}"
         markup.row(InlineKeyboardButton(label, callback_data=f"del_{r['id']}"))
 
-    markup.row(InlineKeyboardButton("⬅️ Kembali ke Senarai Tarikh", callback_data="del_backdates"))
+    markup.row(InlineKeyboardButton("⬅️ Senarai Tarikh", callback_data="del_backdates"))
     markup.row(InlineKeyboardButton("✖️ Tutup Pilihan", callback_data="del_cancel"))
     return markup
 
