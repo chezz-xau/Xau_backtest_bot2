@@ -45,6 +45,18 @@ def parse_float_value(text):
         return None
 
 
+def format_sl_mode_level(entry_raw, mode_tag, level_raw):
+    trimmed = (level_raw or "").strip()
+    level_val = parse_float_value(trimmed)
+    entry_val = parse_float_value(entry_raw or "")
+
+    if level_val is not None and entry_val is not None:
+        pips = abs(entry_val - level_val) * 10.0
+        return f"{mode_tag} @ {trimmed} ({pips:.1f} pips)"
+
+    return f"{mode_tag} @ {trimmed}"
+
+
 def format_level_with_pips(entry_raw, level_raw, none_as_tiada=False):
     trimmed = (level_raw or "").strip()
     if none_as_tiada and trimmed.lower() == "tiada":
@@ -196,6 +208,16 @@ def direction_menu_keyboard():
     return kb
 
 
+def sl_choice_inline_keyboard():
+    markup = InlineKeyboardMarkup()
+    markup.row(
+        InlineKeyboardButton("🛑 CL", callback_data="slmode_CL"),
+        InlineKeyboardButton("⚖️ BE", callback_data="slmode_BE"),
+        InlineKeyboardButton("➖ Tiada", callback_data="slmode_TIADA"),
+    )
+    return markup
+
+
 def outcome_inline_keyboard():
     markup = InlineKeyboardMarkup()
     markup.row(
@@ -285,6 +307,16 @@ def build_report_text(user_id):
         lines.append("\n_Belum ada trade direkodkan._")
 
     return "\n".join(lines)
+
+
+def prompt_tp_step(chat_id, sl_display):
+    bot.send_message(
+        chat_id,
+        f"✅ SL: `{sl_display}`\n"
+        "Sekarang masukkan *level Take Profit (TP)* (contoh: `3695.17` — jumlah *pips* akan dikira automatik) "
+        "atau catatan (contoh: `Tp1 hit`):",
+        parse_mode="Markdown",
+    )
 
 
 @bot.message_handler(commands=["start"])
@@ -425,10 +457,56 @@ def handle_direction_selection(message):
     bot.send_message(
         message.chat.id,
         f"📌 *Akaun:* *{acc_type}* | *Setup:* {dir_text}\n\n"
-        "Masukkan *Tarikh (Date)* (contoh: `9/12/2026`):",
+        "Masukkan *Tarikh (Date)* (contoh: `10/12/2026`):",
         parse_mode="Markdown",
         reply_markup=main_menu_keyboard(),
     )
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("slmode_"))
+def handle_sl_mode_callback(call):
+    user_id = call.from_user.id
+    mode = call.data.replace("slmode_", "", 1)
+    session = user_sessions.get(user_id, {})
+
+    if session.get("step") != "awaiting_sl_choice":
+        bot.answer_callback_query(call.id, text="Tiada langkah SL aktif")
+        return
+
+    if mode == "CL":
+        session["sl_mode"] = "CL"
+        session["step"] = "awaiting_sl_level"
+        user_sessions[user_id] = session
+        bot.answer_callback_query(call.id, text="Pilih level CL")
+        bot.edit_message_text(
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            text="🛑 *CL dipilih.* Sila masukkan *level harga CL* (jumlah *pips* akan dikira automatik):",
+            parse_mode="Markdown",
+        )
+    elif mode == "BE":
+        session["sl_mode"] = "BE"
+        session["step"] = "awaiting_sl_level"
+        user_sessions[user_id] = session
+        bot.answer_callback_query(call.id, text="Pilih level BE")
+        bot.edit_message_text(
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            text="⚖️ *BE dipilih.* Sila masukkan *level harga BE* (jumlah *pips* akan dikira automatik):",
+            parse_mode="Markdown",
+        )
+    else:
+        session["sl"] = "Tiada"
+        session["step"] = "awaiting_tp"
+        user_sessions[user_id] = session
+        bot.answer_callback_query(call.id, text="Tiada cutloss")
+        bot.edit_message_text(
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            text="➖ *SL: Tiada*",
+            parse_mode="Markdown",
+        )
+        prompt_tp_step(call.message.chat.id, "Tiada")
 
 
 @bot.callback_query_handler(func=lambda call: call.data.startswith("res_"))
@@ -479,32 +557,59 @@ def handle_flow_inputs(message):
         user_sessions[user_id] = session
         bot.send_message(
             message.chat.id,
-            f"✅ Date: `{raw_text}`\nSekarang masukkan *harga Entry* XAUUSD (contoh: `3775.39`):",
+            f"✅ Date: `{raw_text}`\nSekarang masukkan *harga Entry* XAUUSD (contoh: `3781.94`):",
             parse_mode="Markdown",
         )
     elif step == "awaiting_entry":
         session["entry"] = raw_text
-        session["step"] = "awaiting_sl"
+        session["step"] = "awaiting_sl_choice"
         user_sessions[user_id] = session
         bot.send_message(
             message.chat.id,
-            f"✅ Entry: `{raw_text}`\n"
-            "Sekarang masukkan *level Stop Loss (SL)* (contoh: `3780.00` — jumlah *pips* akan dikira automatik), "
-            "atau taip `tiada` jika tiada *cutloss*:",
+            f"✅ Entry: `{raw_text}`\nPilih jenis *Stop Loss / Cutloss* di bawah:",
             parse_mode="Markdown",
+            reply_markup=sl_choice_inline_keyboard(),
         )
-    elif step == "awaiting_sl":
-        formatted_sl = format_level_with_pips(session.get("entry", ""), raw_text, none_as_tiada=True)
+    elif step == "awaiting_sl_choice":
+        lowered = raw_text.lower()
+        if lowered == "cl":
+            session["sl_mode"] = "CL"
+            session["step"] = "awaiting_sl_level"
+            user_sessions[user_id] = session
+            bot.send_message(
+                message.chat.id,
+                "🛑 *CL dipilih.* Masukkan *level harga CL* (jumlah *pips* akan dikira automatik):",
+                parse_mode="Markdown",
+            )
+        elif lowered == "be":
+            session["sl_mode"] = "BE"
+            session["step"] = "awaiting_sl_level"
+            user_sessions[user_id] = session
+            bot.send_message(
+                message.chat.id,
+                "⚖️ *BE dipilih.* Masukkan *level harga BE* (jumlah *pips* akan dikira automatik):",
+                parse_mode="Markdown",
+            )
+        elif lowered == "tiada":
+            session["sl"] = "Tiada"
+            session["step"] = "awaiting_tp"
+            user_sessions[user_id] = session
+            prompt_tp_step(message.chat.id, "Tiada")
+        else:
+            bot.send_message(
+                message.chat.id,
+                "Tekan butang *CL*, *BE*, atau *Tiada* di atas (atau taip `CL`, `BE`, atau `tiada`).",
+                parse_mode="Markdown",
+                reply_markup=sl_choice_inline_keyboard(),
+            )
+    elif step == "awaiting_sl_level":
+        mode_tag = session.get("sl_mode", "CL")
+        formatted_sl = format_sl_mode_level(session.get("entry", ""), mode_tag, raw_text)
         session["sl"] = formatted_sl
+        session.pop("sl_mode", None)
         session["step"] = "awaiting_tp"
         user_sessions[user_id] = session
-        bot.send_message(
-            message.chat.id,
-            f"✅ SL: `{formatted_sl}`\n"
-            "Sekarang masukkan *level Take Profit (TP)* (contoh: `3695.17` — jumlah *pips* akan dikira automatik) "
-            "atau catatan (contoh: `Tp1 hit`):",
-            parse_mode="Markdown",
-        )
+        prompt_tp_step(message.chat.id, formatted_sl)
     elif step == "awaiting_tp":
         formatted_tp = format_level_with_pips(session.get("entry", ""), raw_text, none_as_tiada=False)
         session["tp"] = formatted_tp
