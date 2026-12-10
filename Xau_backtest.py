@@ -1,6 +1,7 @@
 import os
 import re
 import threading
+from datetime import datetime
 import psycopg2
 from psycopg2.extras import RealDictCursor
 from flask import Flask
@@ -43,6 +44,17 @@ def parse_float_value(text):
         return float(cleaned)
     except ValueError:
         return None
+
+
+def parse_trade_date(date_str):
+    cleaned = (date_str or "").strip()
+    for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d", "%Y/%m/%d", "%d/%m/%y", "%d-%m-%y"):
+        try:
+            dt = datetime.strptime(cleaned, fmt)
+            return (0, dt, cleaned)
+        except ValueError:
+            continue
+    return (1, datetime.max, cleaned)
 
 
 def format_mode_with_pips(entry_raw, mode_tag, level_raw):
@@ -222,6 +234,8 @@ def delete_dates_keyboard(records):
             date_counts[d] = 0
         date_counts[d] += 1
 
+    seen_dates.sort(key=parse_trade_date)
+
     for idx, d in enumerate(seen_dates):
         label = f"📅 {d} ({date_counts[d]} rekod)"
         markup.row(InlineKeyboardButton(label, callback_data=f"deldate_{idx}"))
@@ -268,19 +282,19 @@ def format_section(title, subset):
         return "\n".join(sec_lines)
 
     grouped_dates = {}
-    ordered_dates = []
     for r in subset:
         d = (r["trade_date"] or "-").strip()
         if d not in grouped_dates:
             grouped_dates[d] = {"total": 0, "profit": 0, "loss": 0}
-            ordered_dates.append(d)
         grouped_dates[d]["total"] += 1
         if r["outcome"] == "PROFIT":
             grouped_dates[d]["profit"] += 1
         else:
             grouped_dates[d]["loss"] += 1
 
-    for d in ordered_dates:
+    sorted_dates = sorted(grouped_dates.keys(), key=parse_trade_date)
+
+    for d in sorted_dates:
         stats = grouped_dates[d]
         d_wr = (stats["profit"] / stats["total"] * 100) if stats["total"] > 0 else 0.0
         sec_lines.append(
