@@ -89,7 +89,7 @@ def init_db():
                     sl VARCHAR(100) NOT NULL,
                     tp VARCHAR(100) NOT NULL,
                     outcome VARCHAR(10) NOT NULL,
-                    account_type VARCHAR(20) NOT NULL DEFAULT 'BACKTEST',
+                    account_type VARCHAR(20) NOT NULL DEFAULT 'DEMO',
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 );
                 """
@@ -97,7 +97,7 @@ def init_db():
             cur.execute(
                 """
                 ALTER TABLE backtest_records
-                ADD COLUMN IF NOT EXISTS account_type VARCHAR(20) NOT NULL DEFAULT 'BACKTEST';
+                ADD COLUMN IF NOT EXISTS account_type VARCHAR(20) NOT NULL DEFAULT 'DEMO';
                 """
             )
             cur.execute(
@@ -135,7 +135,7 @@ def add_record(user_id, session):
                     session.get("sl", "-"),
                     session.get("tp", "-"),
                     session.get("outcome", "PROFIT"),
-                    session.get("account_type", "BACKTEST"),
+                    session.get("account_type", "DEMO"),
                 ),
             )
             row = cur.fetchone()
@@ -174,7 +174,7 @@ def delete_record_by_id(user_id, record_id):
 
 @app.route("/")
 def home():
-    return "XAUUSD Backtest Bot is running!", 200
+    return "XAUUSD Trade Bot is running!", 200
 
 
 def main_menu_keyboard():
@@ -240,7 +240,7 @@ def delete_records_for_date_keyboard(records, target_date):
 
     for global_idx, r in matching:
         badge = "✅" if r["outcome"] == "PROFIT" else "❌"
-        acc = r.get("account_type") or "BACKTEST"
+        acc = r.get("account_type") or "DEMO"
         side = clean_side_label(r)
         side_short = "B" if side == "BUY" else ("S" if side == "SELL" else side)
         entry_clean = (r["entry"] or "").strip()
@@ -292,24 +292,27 @@ def format_section(title, subset):
 
 def build_report_text(user_id):
     records = get_records(user_id)
-    backtest_recs = [r for r in records if (r.get("account_type") or "BACKTEST") == "BACKTEST"]
     demo_recs = [r for r in records if r.get("account_type") == "DEMO"]
     real_recs = [r for r in records if r.get("account_type") == "REAL"]
+    visible_recs = demo_recs + real_recs
 
     lines = [
         "📈 *Laporan Gabungan XAUUSD*",
-        "",
-        format_section("🧪 Backtest (M30 -> M1)", backtest_recs),
         "",
         format_section("🎮 Akaun Demo", demo_recs),
         "",
         format_section("💰 Akaun Real", real_recs),
     ]
 
-    if records:
-        total = len(records)
-        lines.append("\n🗂️ *5 Rekod Terakhir:*")
-        for idx, r in enumerate(records[-5:], start=max(1, total - 4)):
+    if visible_recs:
+        latest_date = (visible_recs[-1]["trade_date"] or "-").strip()
+        same_date_trades = [
+            (idx, r)
+            for idx, r in enumerate(visible_recs, start=1)
+            if (r["trade_date"] or "-").strip() == latest_date
+        ]
+        lines.append(f"\n🗂️ *Semua Trade ({latest_date}):*")
+        for idx, r in same_date_trades:
             badge = "✅ PROFIT" if r["outcome"] == "PROFIT" else "❌ LOSS"
             side = clean_side_label(r)
             lines.append(
@@ -326,7 +329,7 @@ def handle_start(message):
     user_id = message.from_user.id
     user_sessions[user_id] = {"step": "idle"}
     text = (
-        "📊 *XAUUSD Trade & Backtest Bot*\n\n"
+        "📊 *XAUUSD Trade Bot*\n\n"
         "Pilih *Trade Demo* atau *Trade Real* di bawah, kemudian pilih arah *BUY / SELL (M30 -> M1)*:"
     )
     bot.send_message(message.chat.id, text, parse_mode="Markdown", reply_markup=main_menu_keyboard())
@@ -582,7 +585,7 @@ def handle_outcome_callback(call):
     user_sessions[user_id] = {"step": "idle"}
 
     badge = "✅ PROFIT" if outcome == "PROFIT" else "❌ LOSS"
-    acc = saved.get("account_type") or "BACKTEST"
+    acc = saved.get("account_type") or "DEMO"
     bot.answer_callback_query(call.id, text=f"Disimpan ke database: {outcome}")
     bot.edit_message_text(
         chat_id=call.message.chat.id,
@@ -596,7 +599,7 @@ def handle_outcome_callback(call):
             f"• *Entry:* `{saved['entry']}`\n"
             f"• *SL:* `{saved['sl']}`\n"
             f"• *TP:* `{saved['tp']}`\n\n"
-            "Tekan *Laporan* untuk semak pecahan *Backtest*, *Demo*, dan *Real*."
+            "Tekan *Laporan* untuk semak pecahan *Demo* dan *Real*."
         ),
         parse_mode="Markdown",
     )
