@@ -45,7 +45,7 @@ def parse_float_value(text):
         return None
 
 
-def format_sl_mode_level(entry_raw, mode_tag, level_raw):
+def format_mode_with_pips(entry_raw, mode_tag, level_raw):
     trimmed = (level_raw or "").strip()
     level_val = parse_float_value(trimmed)
     entry_val = parse_float_value(entry_raw or "")
@@ -55,22 +55,6 @@ def format_sl_mode_level(entry_raw, mode_tag, level_raw):
         return f"{mode_tag} @ {trimmed} ({pips:.1f} pips)"
 
     return f"{mode_tag} @ {trimmed}"
-
-
-def format_level_with_pips(entry_raw, level_raw, none_as_tiada=False):
-    trimmed = (level_raw or "").strip()
-    if none_as_tiada and trimmed.lower() == "tiada":
-        return "Tiada"
-
-    level_val = parse_float_value(trimmed)
-    entry_val = parse_float_value(entry_raw or "")
-
-    if level_val is not None and entry_val is not None:
-        price_diff = abs(entry_val - level_val)
-        pips = price_diff * 10.0
-        return f"{trimmed} ({pips:.1f} pips)"
-
-    return trimmed
 
 
 def clean_side_label(record):
@@ -208,12 +192,12 @@ def direction_menu_keyboard():
     return kb
 
 
-def sl_choice_inline_keyboard():
+def exit_mode_inline_keyboard():
     markup = InlineKeyboardMarkup()
     markup.row(
-        InlineKeyboardButton("🛑 CL", callback_data="slmode_CL"),
-        InlineKeyboardButton("⚖️ BE", callback_data="slmode_BE"),
-        InlineKeyboardButton("➖ Tiada", callback_data="slmode_TIADA"),
+        InlineKeyboardButton("🎯 TP", callback_data="exitmode_TP"),
+        InlineKeyboardButton("🛑 CL", callback_data="exitmode_CL"),
+        InlineKeyboardButton("⚖️ BE", callback_data="exitmode_BE"),
     )
     return markup
 
@@ -227,15 +211,41 @@ def outcome_inline_keyboard():
     return markup
 
 
-def delete_records_keyboard(records):
+def delete_dates_keyboard(records):
     markup = InlineKeyboardMarkup()
-    recent = records[-10:]
-    for idx, r in enumerate(recent, start=max(1, len(records) - len(recent) + 1)):
+    seen_dates = []
+    date_counts = {}
+    for r in records:
+        d = (r["trade_date"] or "-").strip()
+        if d not in date_counts:
+            seen_dates.append(d)
+            date_counts[d] = 0
+        date_counts[d] += 1
+
+    for idx, d in enumerate(seen_dates):
+        label = f"📅 {d} ({date_counts[d]} rekod)"
+        markup.row(InlineKeyboardButton(label, callback_data=f"deldate_{idx}"))
+
+    markup.row(InlineKeyboardButton("✖️ Tutup Pilihan", callback_data="del_cancel"))
+    return markup, seen_dates
+
+
+def delete_records_for_date_keyboard(records, target_date):
+    markup = InlineKeyboardMarkup()
+    matching = []
+    for global_idx, r in enumerate(records, start=1):
+        d = (r["trade_date"] or "-").strip()
+        if d == target_date:
+            matching.append((global_idx, r))
+
+    for global_idx, r in matching:
         badge = "✅" if r["outcome"] == "PROFIT" else "❌"
         acc = r.get("account_type") or "BACKTEST"
         side = clean_side_label(r)
-        label = f"🗑️ #{idx} [{acc}] {r['trade_date']} | {side} | {r['entry']} | {badge}"
+        label = f"🗑️ #{global_idx} [{acc}] {r['trade_date']} | {side} | {r['entry']} | {badge}"
         markup.row(InlineKeyboardButton(label, callback_data=f"del_{r['id']}"))
+
+    markup.row(InlineKeyboardButton("⬅️ Kembali ke Senarai Tarikh", callback_data="del_backdates"))
     markup.row(InlineKeyboardButton("✖️ Tutup Pilihan", callback_data="del_cancel"))
     return markup
 
@@ -309,16 +319,6 @@ def build_report_text(user_id):
     return "\n".join(lines)
 
 
-def prompt_tp_step(chat_id, sl_display):
-    bot.send_message(
-        chat_id,
-        f"✅ SL: `{sl_display}`\n"
-        "Sekarang masukkan *level Take Profit (TP)* (contoh: `3695.17` — jumlah *pips* akan dikira automatik) "
-        "atau catatan (contoh: `Tp1 hit`):",
-        parse_mode="Markdown",
-    )
-
-
 @bot.message_handler(commands=["start"])
 def handle_start(message):
     user_id = message.from_user.id
@@ -350,11 +350,47 @@ def handle_delete_menu(message):
         )
         return
 
+    kb, seen_dates = delete_dates_keyboard(records)
+    session = user_sessions.get(user_id, {"step": "idle"})
+    session["delete_dates"] = seen_dates
+    user_sessions[user_id] = session
+
     bot.send_message(
         message.chat.id,
-        "🗑️ Pilih rekod yang mahu dipadam sahaja:",
+        "🗑️ Pilih *Tarikh (Date)* rekod yang mahu dipadam:",
         parse_mode="Markdown",
-        reply_markup=delete_records_keyboard(records),
+        reply_markup=kb,
+    )
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("deldate_"))
+def handle_delete_date_callback(call):
+    user_id = call.from_user.id
+    idx_str = call.data.replace("deldate_", "", 1)
+    session = user_sessions.get(user_id, {})
+    seen_dates = session.get("delete_dates") or []
+
+    records = get_records(user_id)
+    if not seen_dates:
+        _, seen_dates = delete_dates_keyboard(records)
+
+    try:
+        d_idx = int(idx_str)
+        target_date = seen_dates[d_idx]
+    except (ValueError, IndexError):
+        bot.answer_callback_query(call.id, text="Tarikh tidak sah")
+        return
+
+    session["delete_target_date"] = target_date
+    user_sessions[user_id] = session
+
+    bot.answer_callback_query(call.id, text=f"Tarikh {target_date}")
+    bot.edit_message_text(
+        chat_id=call.message.chat.id,
+        message_id=call.message.message_id,
+        text=f"🗑️ Pilih rekod pada tarikh `{target_date}` yang mahu dipadam:",
+        parse_mode="Markdown",
+        reply_markup=delete_records_for_date_keyboard(records, target_date),
     )
 
 
@@ -362,6 +398,7 @@ def handle_delete_menu(message):
 def handle_delete_callback(call):
     user_id = call.from_user.id
     payload = call.data.replace("del_", "", 1)
+    session = user_sessions.get(user_id, {})
 
     if payload == "cancel":
         bot.answer_callback_query(call.id, text="Dibatalkan")
@@ -369,6 +406,28 @@ def handle_delete_callback(call):
             chat_id=call.message.chat.id,
             message_id=call.message.message_id,
             text="✖️ Pilihan padam rekod ditutup.",
+        )
+        return
+
+    if payload == "backdates":
+        records = get_records(user_id)
+        if not records:
+            bot.edit_message_text(
+                chat_id=call.message.chat.id,
+                message_id=call.message.message_id,
+                text="ℹ️ Tiada rekod trade tersisa.",
+            )
+            return
+        kb, seen_dates = delete_dates_keyboard(records)
+        session["delete_dates"] = seen_dates
+        user_sessions[user_id] = session
+        bot.answer_callback_query(call.id, text="Senarai tarikh")
+        bot.edit_message_text(
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            text="🗑️ Pilih *Tarikh (Date)* rekod yang mahu dipadam:",
+            parse_mode="Markdown",
+            reply_markup=kb,
         )
         return
 
@@ -382,18 +441,32 @@ def handle_delete_callback(call):
     if deleted:
         bot.answer_callback_query(call.id, text="Rekod dipilih telah dipadam")
         remaining = get_records(user_id)
-        if remaining:
-            bot.edit_message_text(
-                chat_id=call.message.chat.id,
-                message_id=call.message.message_id,
-                text="✅ Rekod terpilih berjaya dipadam. Pilih rekod lain jika mahu padam lagi:",
-                reply_markup=delete_records_keyboard(remaining),
-            )
-        else:
+        target_date = session.get("delete_target_date")
+        if not remaining:
             bot.edit_message_text(
                 chat_id=call.message.chat.id,
                 message_id=call.message.message_id,
                 text="✅ Rekod terpilih dipadam. Tiada rekod tersisa.",
+            )
+            return
+
+        if target_date and any((r["trade_date"] or "").strip() == target_date for r in remaining):
+            bot.edit_message_text(
+                chat_id=call.message.chat.id,
+                message_id=call.message.message_id,
+                text=f"✅ Rekod terpilih dipadam. Rekod lain pada `{target_date}`:",
+                parse_mode="Markdown",
+                reply_markup=delete_records_for_date_keyboard(remaining, target_date),
+            )
+        else:
+            kb, seen_dates = delete_dates_keyboard(remaining)
+            session["delete_dates"] = seen_dates
+            user_sessions[user_id] = session
+            bot.edit_message_text(
+                chat_id=call.message.chat.id,
+                message_id=call.message.message_id,
+                text="✅ Rekod pada tarikh tersebut telah habis dipadam. Pilih tarikh lain:",
+                reply_markup=kb,
             )
     else:
         bot.answer_callback_query(call.id, text="Rekod tidak ditemui")
@@ -463,50 +536,33 @@ def handle_direction_selection(message):
     )
 
 
-@bot.callback_query_handler(func=lambda call: call.data.startswith("slmode_"))
-def handle_sl_mode_callback(call):
+@bot.callback_query_handler(func=lambda call: call.data.startswith("exitmode_"))
+def handle_exit_mode_callback(call):
     user_id = call.from_user.id
-    mode = call.data.replace("slmode_", "", 1)
+    mode = call.data.replace("exitmode_", "", 1)
     session = user_sessions.get(user_id, {})
 
-    if session.get("step") != "awaiting_sl_choice":
-        bot.answer_callback_query(call.id, text="Tiada langkah SL aktif")
+    if session.get("step") != "awaiting_exit_mode":
+        bot.answer_callback_query(call.id, text="Tiada pilihan aktif")
         return
 
-    if mode == "CL":
-        session["sl_mode"] = "CL"
-        session["step"] = "awaiting_sl_level"
-        user_sessions[user_id] = session
-        bot.answer_callback_query(call.id, text="Pilih level CL")
-        bot.edit_message_text(
-            chat_id=call.message.chat.id,
-            message_id=call.message.message_id,
-            text="🛑 *CL dipilih.* Sila masukkan *level harga CL* (jumlah *pips* akan dikira automatik):",
-            parse_mode="Markdown",
-        )
-    elif mode == "BE":
-        session["sl_mode"] = "BE"
-        session["step"] = "awaiting_sl_level"
-        user_sessions[user_id] = session
-        bot.answer_callback_query(call.id, text="Pilih level BE")
-        bot.edit_message_text(
-            chat_id=call.message.chat.id,
-            message_id=call.message.message_id,
-            text="⚖️ *BE dipilih.* Sila masukkan *level harga BE* (jumlah *pips* akan dikira automatik):",
-            parse_mode="Markdown",
-        )
-    else:
-        session["sl"] = "Tiada"
-        session["step"] = "awaiting_tp"
-        user_sessions[user_id] = session
-        bot.answer_callback_query(call.id, text="Tiada cutloss")
-        bot.edit_message_text(
-            chat_id=call.message.chat.id,
-            message_id=call.message.message_id,
-            text="➖ *SL: Tiada*",
-            parse_mode="Markdown",
-        )
-        prompt_tp_step(call.message.chat.id, "Tiada")
+    if mode not in ("TP", "CL", "BE"):
+        bot.answer_callback_query(call.id, text="Pilihan tidak sah")
+        return
+
+    session["exit_mode"] = mode
+    session["step"] = "awaiting_exit_level"
+    user_sessions[user_id] = session
+
+    badge_map = {"TP": "🎯 TP", "CL": "🛑 CL", "BE": "⚖️ BE"}
+    badge = badge_map[mode]
+    bot.answer_callback_query(call.id, text=f"Masukkan level {mode}")
+    bot.edit_message_text(
+        chat_id=call.message.chat.id,
+        message_id=call.message.message_id,
+        text=f"{badge} *dipilih.* Masukkan *level harga {mode}* (jumlah *pips* akan dikira automatik):",
+        parse_mode="Markdown",
+    )
 
 
 @bot.callback_query_handler(func=lambda call: call.data.startswith("res_"))
@@ -537,7 +593,7 @@ def handle_outcome_callback(call):
             f"• *Setup:* {saved['route']}\n"
             f"• *Entry:* `{saved['entry']}`\n"
             f"• *SL:* `{saved['sl']}`\n"
-            f"• *TP / Nota:* `{saved['tp']}`\n\n"
+            f"• *TP:* `{saved['tp']}`\n\n"
             "Tekan *Laporan* untuk semak pecahan *Backtest*, *Demo*, dan *Real*."
         ),
         parse_mode="Markdown",
@@ -557,67 +613,54 @@ def handle_flow_inputs(message):
         user_sessions[user_id] = session
         bot.send_message(
             message.chat.id,
-            f"✅ Date: `{raw_text}`\nSekarang masukkan *harga Entry* XAUUSD (contoh: `3781.94`):",
+            f"✅ Date: `{raw_text}`\nSekarang masukkan *harga Entry* XAUUSD (contoh: `3783.31`):",
             parse_mode="Markdown",
         )
     elif step == "awaiting_entry":
         session["entry"] = raw_text
-        session["step"] = "awaiting_sl_choice"
+        session["step"] = "awaiting_exit_mode"
         user_sessions[user_id] = session
         bot.send_message(
             message.chat.id,
-            f"✅ Entry: `{raw_text}`\nPilih jenis *Stop Loss / Cutloss* di bawah:",
+            f"✅ Entry: `{raw_text}`\nPilih *TP*, *CL*, atau *BE* di bawah:",
             parse_mode="Markdown",
-            reply_markup=sl_choice_inline_keyboard(),
+            reply_markup=exit_mode_inline_keyboard(),
         )
-    elif step == "awaiting_sl_choice":
-        lowered = raw_text.lower()
-        if lowered == "cl":
-            session["sl_mode"] = "CL"
-            session["step"] = "awaiting_sl_level"
+    elif step == "awaiting_exit_mode":
+        uppered = raw_text.upper()
+        if uppered in ("TP", "CL", "BE"):
+            session["exit_mode"] = uppered
+            session["step"] = "awaiting_exit_level"
             user_sessions[user_id] = session
             bot.send_message(
                 message.chat.id,
-                "🛑 *CL dipilih.* Masukkan *level harga CL* (jumlah *pips* akan dikira automatik):",
+                f"*{uppered} dipilih.* Masukkan *level harga {uppered}* (jumlah *pips* akan dikira automatik):",
                 parse_mode="Markdown",
             )
-        elif lowered == "be":
-            session["sl_mode"] = "BE"
-            session["step"] = "awaiting_sl_level"
-            user_sessions[user_id] = session
-            bot.send_message(
-                message.chat.id,
-                "⚖️ *BE dipilih.* Masukkan *level harga BE* (jumlah *pips* akan dikira automatik):",
-                parse_mode="Markdown",
-            )
-        elif lowered == "tiada":
-            session["sl"] = "Tiada"
-            session["step"] = "awaiting_tp"
-            user_sessions[user_id] = session
-            prompt_tp_step(message.chat.id, "Tiada")
         else:
             bot.send_message(
                 message.chat.id,
-                "Tekan butang *CL*, *BE*, atau *Tiada* di atas (atau taip `CL`, `BE`, atau `tiada`).",
+                "Tekan butang *TP*, *CL*, atau *BE* di atas (atau taip `TP`, `CL`, atau `BE`).",
                 parse_mode="Markdown",
-                reply_markup=sl_choice_inline_keyboard(),
+                reply_markup=exit_mode_inline_keyboard(),
             )
-    elif step == "awaiting_sl_level":
-        mode_tag = session.get("sl_mode", "CL")
-        formatted_sl = format_sl_mode_level(session.get("entry", ""), mode_tag, raw_text)
-        session["sl"] = formatted_sl
-        session.pop("sl_mode", None)
-        session["step"] = "awaiting_tp"
-        user_sessions[user_id] = session
-        prompt_tp_step(message.chat.id, formatted_sl)
-    elif step == "awaiting_tp":
-        formatted_tp = format_level_with_pips(session.get("entry", ""), raw_text, none_as_tiada=False)
-        session["tp"] = formatted_tp
+    elif step == "awaiting_exit_level":
+        mode_tag = session.get("exit_mode", "TP")
+        formatted = format_mode_with_pips(session.get("entry", ""), mode_tag, raw_text)
+        if mode_tag == "TP":
+            session["tp"] = formatted
+            session["sl"] = "-"
+        else:
+            session["sl"] = formatted
+            session["tp"] = "-"
+
+        session.pop("exit_mode", None)
         session["step"] = "awaiting_outcome"
         user_sessions[user_id] = session
+
         bot.send_message(
             message.chat.id,
-            f"✅ TP / Nota: `{formatted_tp}`\nPilih keputusan *trade* ini:",
+            f"✅ {mode_tag}: `{formatted}`\nPilih keputusan *trade* ini:",
             parse_mode="Markdown",
             reply_markup=outcome_inline_keyboard(),
         )
