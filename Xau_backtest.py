@@ -1,7 +1,7 @@
 import os
 import re
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 import psycopg2
 from psycopg2.extras import RealDictCursor
 from flask import Flask
@@ -46,15 +46,46 @@ def parse_float_value(text):
         return None
 
 
-def parse_trade_date(date_str):
+def parse_trade_datetime(date_str):
     cleaned = (date_str or "").strip()
     for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d", "%Y/%m/%d", "%d/%m/%y", "%d-%m-%y"):
         try:
-            dt = datetime.strptime(cleaned, fmt)
-            return (0, dt, cleaned)
+            return datetime.strptime(cleaned, fmt)
         except ValueError:
             continue
+    return None
+
+
+def parse_trade_date_sort_key(date_str):
+    cleaned = (date_str or "").strip()
+    dt = parse_trade_datetime(cleaned)
+    if dt is not None:
+        return (0, dt, cleaned)
     return (1, datetime.max, cleaned)
+
+
+def get_week_key_and_label(date_str):
+    cleaned = (date_str or "").strip()
+    dt = parse_trade_datetime(cleaned)
+    if dt is None:
+        return ((1, datetime.max, cleaned), f"Tarikh: {cleaned}")
+    monday = dt - timedelta(days=dt.weekday())
+    sunday = monday + timedelta(days=6)
+    iso_year, iso_week, _ = monday.isocalendar()
+    label = f"W{iso_week} ({monday.strftime('%d/%m/%Y')} - {sunday.strftime('%d/%m/%Y')})"
+    return ((0, iso_year, iso_week, monday), label)
+
+
+def extract_pips_from_record(record):
+    for field in ("tp", "sl"):
+        val = record.get(field) or ""
+        match = re.search(r"\((-?\d+(?:\.\d+)?)\s*pips\)", val, flags=re.IGNORECASE)
+        if match:
+            try:
+                return float(match.group(1))
+            except ValueError:
+                pass
+    return 0.0
 
 
 def format_mode_with_pips(entry_raw, mode_tag, level_raw):
@@ -234,7 +265,7 @@ def delete_dates_keyboard(records):
             date_counts[d] = 0
         date_counts[d] += 1
 
-    seen_dates.sort(key=parse_trade_date)
+    seen_dates.sort(key=parse_trade_date_sort_key)
 
     for idx, d in enumerate(seen_dates):
         label = f"📅 {d} ({date_counts[d]} rekod)"
@@ -292,13 +323,48 @@ def format_section(title, subset):
         else:
             grouped_dates[d]["loss"] += 1
 
-    sorted_dates = sorted(grouped_dates.keys(), key=parse_trade_date)
+    sorted_dates = sorted(grouped_dates.keys(), key=parse_trade_date_sort_key)
 
     for d in sorted_dates:
         stats = grouped_dates[d]
         d_wr = (stats["profit"] / stats["total"] * 100) if stats["total"] > 0 else 0.0
         sec_lines.append(
             f"  - `{d}`: *{stats['total']}* (✅ {stats['profit']} | ❌ {stats['loss']} | {d_wr:.1f}%)"
+        )
+
+    return "\n".join(sec_lines)
+
+
+def format_weekly_pips_section(title, subset):
+    sec_lines = [f"*{title}*"]
+
+    if not subset:
+        sec_lines.append("  _Tiada rekod._")
+        return "\n".join(sec_lines)
+
+    weekly_map = {}
+    for r in subset:
+        w_key, w_label = get_week_key_and_label(r.get("trade_date") or "")
+        if w_key not in weekly_map:
+            weekly_map[w_key] = {
+                "label": w_label,
+                "profit_pips": 0.0,
+                "loss_pips": 0.0,
+            }
+        pips_val = abs(extract_pips_from_record(r))
+        if r.get("outcome") == "PROFIT":
+            weekly_map[w_key]["profit_pips"] += pips_val
+        else:
+            weekly_map[w_key]["loss_pips"] += pips_val
+
+    for w_key in sorted(weekly_map.keys()):
+        data = weekly_map[w_key]
+        p_pips = data["profit_pips"]
+        l_pips = data["loss_pips"]
+        net_pips = p_pips - l_pips
+        net_sign = "+" if net_pips > 0 else ""
+        sec_lines.append(
+            f"  - *{data['label']}*: ✅ +{p_pips:.1f} pips | ❌ -{l_pips:.1f} pips (Net: *{net_sign}{net_pips:.1f}*)"
         )
 
     return "\n".join(sec_lines)
@@ -316,6 +382,10 @@ def build_report_text(user_id):
         format_section("🎮 Akaun Demo", demo_recs),
         "",
         format_section("💰 Akaun Real", real_recs),
+        "",
+        "📏 *Pips Profit & Loss Ikut Minggu*",
+        format_weekly_pips_section("🎮 Demo (Pips Mingguan)", demo_recs),
+        format_weekly_pips_section("💰 Real (Pips Mingguan)", real_recs),
     ]
 
     if visible_recs:
