@@ -30,6 +30,8 @@ ACCOUNT_MODES = {
 DIRECTION_BUTTONS = {
     "BUY (M30 -> M1)": ("BUY", "M30 -> M1"),
     "SELL (M30 -> M1)": ("SELL", "M30 -> M1"),
+    "BUY (M15 -> M1)": ("BUY", "M15 -> M1"),
+    "SELL (M15 -> M1)": ("SELL", "M15 -> M1"),
 }
 
 
@@ -231,6 +233,7 @@ def main_menu_keyboard():
 def direction_menu_keyboard():
     kb = ReplyKeyboardMarkup(resize_keyboard=True)
     kb.row(KeyboardButton("BUY (M30 -> M1)"), KeyboardButton("SELL (M30 -> M1)"))
+    kb.row(KeyboardButton("BUY (M15 -> M1)"), KeyboardButton("SELL (M15 -> M1)"))
     kb.row(KeyboardButton("Reset / Batal"))
     return kb
 
@@ -414,7 +417,7 @@ def handle_start(message):
     user_sessions[user_id] = {"step": "idle"}
     text = (
         "📊 *XAUUSD Trade Bot*\n\n"
-        "Pilih *Trade Demo* atau *Trade Real* di bawah, kemudian pilih arah *BUY / SELL (M30 -> M1)*:"
+        "Pilih *Trade Demo* atau *Trade Real* di bawah, kemudian pilih arah *BUY / SELL (M30 -> M1 / M15 -> M1)*:"
     )
     bot.send_message(message.chat.id, text, parse_mode="Markdown", reply_markup=main_menu_keyboard())
 
@@ -586,7 +589,7 @@ def handle_account_mode(message):
     bot.send_message(
         message.chat.id,
         f"📌 *Akaun dipilih:* *{acc_type}* ({btn_text})\n\n"
-        "Sekarang pilih arah setup *M30 -> M1* di bawah:",
+        "Sekarang pilih arah setup *M30 -> M1* atau *M15 -> M1* di bawah:",
         parse_mode="Markdown",
         reply_markup=direction_menu_keyboard(),
     )
@@ -600,7 +603,7 @@ def handle_direction_selection(message):
     if session.get("step") != "awaiting_direction" or not session.get("account_type"):
         bot.send_message(
             message.chat.id,
-            "Sila pilih *Trade Demo* atau *Trade Real* terlebih dahulu sebelum memilih *BUY / SELL (M30 -> M1)*.",
+            "Sila pilih *Trade Demo* atau *Trade Real* terlebih dahulu sebelum memilih arah *BUY / SELL*.",
             parse_mode="Markdown",
             reply_markup=main_menu_keyboard(),
         )
@@ -619,7 +622,7 @@ def handle_direction_selection(message):
     bot.send_message(
         message.chat.id,
         f"📌 *Akaun:* *{acc_type}* | *Setup:* {dir_text}\n\n"
-        "Masukkan *Tarikh (Date)* (contoh: `10/12/2026`):",
+        "Masukkan *Tarikh (Date)* (contoh: `12/12/2026`):",
         parse_mode="Markdown",
         reply_markup=main_menu_keyboard(),
     )
